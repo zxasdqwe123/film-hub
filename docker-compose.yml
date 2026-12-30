@@ -1,0 +1,7 @@
+services:
+  film-hub:
+    build: ./server
+    restart: always
+    ports: ["8080:8080"]
+    env_file: .env
+    volumes: ["./data:/data"]
