@@ -1,16 +1,20 @@
 package com.filmhub.probe;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.ViewGroup;
 import android.widget.*;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public class MainActivity extends Activity {
-    EditText cookie, share, threads;
+    EditText cookie, share, threads, capMb;
     TextView log;
-    Button run, del;
+    Button run, mine, del;
     SharedPreferences sp;
     volatile String lastFid;
     volatile Quark lastQ;
@@ -22,17 +26,22 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(32, 32, 32, 32);
         cookie = edit("夸克 Cookie(只保存在本机)", sp.getString("cookie", ""));
-        share = edit("夸克分享链接 https://pan.quark.cn/s/xxxx", sp.getString("share", ""));
+        share = edit("别人的分享链接(用于转存测试)", sp.getString("share", ""));
         threads = edit("多线程数(如 64)", sp.getString("threads", "64"));
         threads.setInputType(InputType.TYPE_CLASS_NUMBER);
-        run = new Button(this); run.setText("开始测试(转存最大视频并测速)");
+        capMb = edit("流量上限 MB(如 200)", sp.getString("cap", "200"));
+        capMb.setInputType(InputType.TYPE_CLASS_NUMBER);
+        mine = new Button(this); mine.setText("测我自己网盘里的视频(推荐,不转存)");
+        run = new Button(this); run.setText("测分享链接(会转存,不能是自己的分享)");
         del = new Button(this); del.setText("删除测试转存的文件"); del.setEnabled(false);
         log = new TextView(this); log.setTextIsSelectable(true);
-        root.addView(cookie); root.addView(share); root.addView(threads); root.addView(run); root.addView(del);
+        root.addView(cookie); root.addView(share); root.addView(threads); root.addView(capMb);
+        root.addView(mine); root.addView(run); root.addView(del);
         ScrollView sv = new ScrollView(this); sv.addView(log);
         root.addView(sv, new ViewGroup.LayoutParams(-1, -1));
         setContentView(root);
-        run.setOnClickListener(v -> start());
+        mine.setOnClickListener(v -> pickMine());
+        run.setOnClickListener(v -> startShare());
         del.setOnClickListener(v -> new Thread(this::cleanup).start());
     }
 
@@ -42,33 +51,84 @@ public class MainActivity extends Activity {
 
     void say(String s) { runOnUiThread(() -> log.append(s + "\n")); }
 
-    void start() {
+    void save() {
         sp.edit().putString("cookie", cookie.getText().toString()).putString("share", share.getText().toString())
-                .putString("threads", threads.getText().toString()).apply();
-        run.setEnabled(false); log.setText("");
+                .putString("threads", threads.getText().toString()).putString("cap", capMb.getText().toString()).apply();
+    }
+
+    int nThreads() { return Math.max(1, Integer.parseInt(threads.getText().toString().trim())); }
+    long capBytes() { return Math.max(10, Long.parseLong(capMb.getText().toString().trim())) * 1048576L; }
+
+    // ---------- 自己网盘: 逐级浏览并选择视频 ----------
+    void pickMine() {
+        save(); log.setText("");
+        final Quark q = new Quark(cookie.getText().toString()); lastQ = q;
+        browse(q, "0");
+    }
+
+    void browse(Quark q, String dir) {
+        new Thread(() -> {
+            try {
+                final List<Quark.Item> items = q.listMine(dir);
+                runOnUiThread(() -> {
+                    List<String> names = new ArrayList<>();
+                    for (Quark.Item it : items) names.add((it.dir ? "[文件夹] " : "") + it.name + (it.dir ? "" : "  (" + it.size / 1048576 + "MB)"));
+                    if (items.isEmpty()) { say("该目录下没有视频或文件夹"); return; }
+                    new AlertDialog.Builder(this).setTitle("选择视频/文件夹")
+                            .setItems(names.toArray(new String[0]), (d, i) -> {
+                                Quark.Item it = items.get(i);
+                                if (it.dir) browse(q, it.fid); else benchOne(q, it);
+                            }).show();
+                });
+            } catch (Exception e) { say("失败: " + e); }
+        }).start();
+    }
+
+    void benchOne(Quark q, Quark.Item it) {
+        final int n = nThreads(); final long cap = capBytes();
+        mine.setEnabled(false);
+        new Thread(() -> {
+            try {
+                say("选中: " + it.name + " (" + it.size / 1048576 + " MB)");
+                say("获取下载直链...");
+                String url = q.downloadUrl(it.fid);
+                measure(q, url, it.size, n, cap);
+            } catch (Exception e) { say("失败: " + e); }
+            runOnUiThread(() -> mine.setEnabled(true));
+        }).start();
+    }
+
+    void measure(Quark q, String url, long size, int n, long cap) throws Exception {
+        say("单线程测速(最多 10 秒/" + cap / 1048576 / 4 + "MB)...");
+        double s1 = Bench.run(url, q.cookie, size, 1, 10, 4, cap / 4);
+        say(String.format("   单线程: %.1f MB/s (%.0f Mbps)", s1, s1 * 8));
+        say(n + " 线程测速(最多 10 秒/" + cap / 1048576 + "MB)...");
+        double sn = Bench.run(url, q.cookie, size, n, 10, 4, cap);
+        say(String.format("   %d 线程: %.1f MB/s (%.0f Mbps)", n, sn, sn * 8));
+        say(String.format("\n多线程是单线程的 %.1f 倍。注意: 触到流量上限会提前结束, 速度按实际用时计算。高码率4K动漫一般需要 >12 MB/s。", sn / Math.max(0.01, s1)));
+    }
+
+    // ---------- 别人的分享: 转存后测速 ----------
+    void startShare() {
+        save(); run.setEnabled(false); log.setText("");
         final String ck = cookie.getText().toString(), sh = share.getText().toString();
-        final int n = Math.max(1, Integer.parseInt(threads.getText().toString().trim()));
+        final int n = nThreads(); final long cap = capBytes();
         new Thread(() -> {
             try {
                 Quark q = new Quark(ck); lastQ = q;
-                say("1/5 解析分享链接...");
+                say("1/4 解析分享链接...");
                 String[] t = q.shareToken(sh);
                 Quark.Item it = q.pickLargestVideo(t[0], t[1], "0", 2);
                 if (it == null) throw new Exception("没找到视频文件");
                 say("选中: " + it.name + " (" + it.size / 1048576 + " MB)");
-                say("2/5 转存到你的网盘根目录...");
+                say("2/4 转存到你的网盘根目录...");
                 String fid = q.save(t[0], t[1], it); lastFid = fid;
                 runOnUiThread(() -> del.setEnabled(true));
-                say("3/5 获取下载直链...");
+                say("3/4 获取下载直链...");
                 String url = q.downloadUrl(fid);
-                say("4/5 单线程测速 8 秒...");
-                double s1 = Bench.run(url, q.cookie, it.size, 1, 8, 4);
-                say(String.format("   单线程: %.1f MB/s (%.0f Mbps)", s1, s1 * 8));
-                say("5/5 " + n + " 线程测速 15 秒...");
-                double sn = Bench.run(url, q.cookie, it.size, n, 15, 4);
-                say(String.format("   %d 线程: %.1f MB/s (%.0f Mbps)", n, sn, sn * 8));
-                say(String.format("\n结果: 多线程是单线程的 %.1f 倍。高码率4K一般需要 >12 MB/s(100Mbps)。", sn / Math.max(0.01, s1)));
-                say("测试完成。可点上方按钮删除转存的测试文件。");
+                say("4/4 测速");
+                measure(q, url, it.size, n, cap);
+                say("可点“删除测试转存的文件”清理。");
             } catch (Exception e) { say("失败: " + e); }
             runOnUiThread(() -> run.setEnabled(true));
         }).start();

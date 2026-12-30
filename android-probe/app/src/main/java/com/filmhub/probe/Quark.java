@@ -126,4 +126,19 @@ public class Quark {
         JSONObject b = new JSONObject().put("action_type", 2).put("filelist", new JSONArray().put(fid)).put("exclude_fids", new JSONArray());
         ok(call("POST", "/file/delete?pr=ucpro&fr=pc", b.toString()));
     }
+
+    /** 列出自己网盘某目录下的文件(dir=true 为文件夹) */
+    public java.util.List<Item> listMine(String pdirFid) throws Exception {
+        String q = "/file/sort?pr=ucpro&fr=pc&pdir_fid=" + pdirFid + "&_page=1&_size=100&_fetch_total=1&_sort=file_type:asc,updated_at:desc";
+        JSONArray list = ok(call("GET", q, null)).getJSONObject("data").getJSONArray("list");
+        java.util.List<Item> out = new java.util.ArrayList<>();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject f = list.getJSONObject(i);
+            Item it = new Item(); it.fid = f.getString("fid"); it.name = f.getString("file_name");
+            it.size = f.optLong("size"); it.dir = f.optBoolean("dir");
+            boolean video = f.optInt("category") == 1 || f.optString("format_type").startsWith("video");
+            if (it.dir || video) out.add(it);
+        }
+        return out;
+    }
 }
