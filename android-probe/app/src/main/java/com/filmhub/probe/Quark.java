@@ -15,7 +15,7 @@ import java.util.Map;
 
 /** 夸克网盘接口(只在本机、用你自己的 cookie 调用)。 */
 public class Quark {
-    public static final String UA = "quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch";
+    public static final String UA = "quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch";
     static final String BASE = "https://drive-pc.quark.cn/1/clouddrive";
 
     public String cookie;
@@ -118,7 +118,7 @@ public class Quark {
 
     public String downloadUrl(String fid) throws Exception {
         JSONObject b = new JSONObject().put("fids", new JSONArray().put(fid));
-        JSONObject o = ok(call("POST", "/file/download?pr=ucpro&fr=pc", b.toString()));
+        JSONObject o = ok(call("POST", "/file/download?pr=ucpro&fr=pc&sys=win32&ve=3.23.2", b.toString()));
         return o.getJSONArray("data").getJSONObject(0).getString("download_url");
     }
 
